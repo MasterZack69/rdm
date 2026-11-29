@@ -33,6 +33,7 @@ pub(crate) struct Partial {
     directory: PathBuf,
     part: PathBuf,
     metadata: PathBuf,
+    has_metadata: bool,
     _lock: File,
 }
 
@@ -46,37 +47,58 @@ impl Partial {
         let file = safe_file::open_beneath(
             &destination.root, &part, Existing::Open, Access::ReadWrite, DEFAULT_FILE_MODE,
         )?;
-        let mut meta = safe_file::open_beneath(
-            &destination.root, &metadata, Existing::Open, Access::ReadWrite, PRIVATE_FILE_MODE,
-        )?;
-        let record = if meta.metadata()?.len() <= MAX_METADATA {
-            let mut bytes = Vec::new();
-            (&mut meta).take(MAX_METADATA + 1).read_to_end(&mut bytes)?;
-            if bytes.len() as u64 <= MAX_METADATA {
-                serde_json::from_slice::<Record>(&bytes).ok()
+        let length = file.metadata()?.len();
+        let mut has_metadata = false;
+        let mut offset = 0;
+        if let Some(meta_stat) = safe_file::metadata_beneath(&destination.root, &metadata)? {
+            let record = if meta_stat.len() <= MAX_METADATA {
+                let mut meta = safe_file::open_beneath(
+                    &destination.root, &metadata, Existing::OpenExisting, Access::ReadWrite,
+                    PRIVATE_FILE_MODE,
+                )?;
+                let mut bytes = Vec::new();
+                (&mut meta).take(MAX_METADATA + 1).read_to_end(&mut bytes)?;
+                if bytes.len() as u64 <= MAX_METADATA {
+                    serde_json::from_slice::<Record>(&bytes).ok()
+                } else {
+                    None
+                }
             } else {
                 None
+            };
+            if let Some(committed) = record
+                .filter(|record| {
+                    record.version == 1 && identity.can_resume(&record.identity)
+                        && record.committed <= length && record.committed <= identity.stamp.size
+                })
+                .map(|record| record.committed)
+                && committed > 0
+            {
+                offset = committed;
+                has_metadata = true;
+            } else {
+                // Remove stale/unusable metadata before writing new bytes so a
+                // remote revert to an earlier identity cannot trust them.
+                unlink_if_present(&destination.root, &metadata)?;
             }
-        } else {
-            None
-        };
-        drop(meta);
-        let length = file.metadata()?.len();
-        let offset = record.filter(|record| {
-            record.version == 1 && identity.can_resume(&record.identity)
-                && record.committed <= length && record.committed <= identity.stamp.size
-        }).map_or(0, |record| record.committed);
+        }
         let mut partial = Self {
-            file, offset, destination, identity, directory, part, metadata, _lock: lock,
+            file, offset, destination, identity, directory, part, metadata, has_metadata, _lock: lock,
         };
         // Discard writes beyond the last fsynced checkpoint after a crash.
-        partial.file.set_len(offset)?;
-        partial.file.seek(SeekFrom::Start(offset))?;
-        partial.checkpoint(offset)?;
+        if length != offset {
+            partial.file.set_len(offset)?;
+        }
+        if offset != 0 {
+            partial.file.seek(SeekFrom::Start(offset))?;
+        }
         Ok(partial)
     }
 
     pub fn checkpoint(&mut self, committed: u64) -> Result<()> {
+        if committed == self.offset {
+            return Ok(());
+        }
         self.file.sync_data().context("Cannot flush SFTP partial file")?;
         let record = Record { version: 1, identity: self.identity.clone(), committed };
         let temp = self.directory.join(format!("{}.tmp", safe_file::random_token()));
@@ -93,25 +115,54 @@ impl Partial {
             let _ = safe_file::unlink_beneath(&self.destination.root, &temp);
         }
         result?;
+        self.has_metadata = true;
         self.offset = committed;
         Ok(())
+    }
+
+    pub fn checkpoint_progress(&mut self) -> Result<()> {
+        let committed = self.file.stream_position()?;
+        self.checkpoint(committed)
     }
 
     pub fn invalidate(&mut self) -> Result<()> {
         self.file.set_len(0)?;
         self.file.seek(SeekFrom::Start(0))?;
-        self.checkpoint(0)
+        if self.has_metadata {
+            unlink_if_present(&self.destination.root, &self.metadata)?;
+            self.has_metadata = false;
+        }
+        self.offset = 0;
+        Ok(())
     }
 
-    pub fn publish(self, replace: bool) -> Result<()> {
+    pub fn publish(&mut self, replace: bool) -> Result<()> {
         self.file.sync_all().context("Cannot flush completed SFTP file")?;
         safe_file::publish_beneath(
             &self.destination.root, &self.part, &self.destination.relative, replace,
         )?;
         // The payload is already published. A leftover checkpoint is harmless
         // and will be reset if its part file is no longer there.
-        let _ = safe_file::unlink_beneath(&self.destination.root, &self.metadata);
+        if self.has_metadata {
+            let _ = safe_file::unlink_beneath(&self.destination.root, &self.metadata);
+            self.has_metadata = false;
+        }
+        self.offset = 0;
         Ok(())
+    }
+}
+
+fn unlink_if_present(root: &std::path::Path, relative: &std::path::Path) -> Result<()> {
+    match safe_file::unlink_beneath(root, relative) {
+        Ok(()) => Ok(()),
+        Err(error)
+            if error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            Ok(())
+        }
+        Err(error) => Err(error),
     }
 }
 

@@ -56,19 +56,30 @@ pub(crate) async fn run_transfer(
             Ok(outcome) => break Ok(outcome),
             Err(_) if cancel.is_cancelled() => break Ok(Outcome::Cancelled),
             Err(error) if attempt < options.max_retries && retryable(&error) => {
-                let delay = Duration::from_secs((1_u64 << attempt.min(5)).min(30));
-                attempt += 1;
-                sink.note(&format!("SFTP transfer interrupted; retry {attempt} in {}s", delay.as_secs()));
-                tokio::select! {
-                    _ = cancel.cancelled() => break Ok(Outcome::Cancelled),
-                    _ = tokio::time::sleep(delay) => {}
+                if !wait_for_retry(attempt, &cancel, sink.as_ref()).await {
+                    break Ok(Outcome::Cancelled);
                 }
+                attempt += 1;
             }
             Err(error) => break Err(error),
         }
     };
     sink.finish();
     result
+}
+
+pub(crate) async fn wait_for_retry(
+    attempt: u32,
+    cancel: &CancellationToken,
+    sink: &dyn ProgressSink,
+) -> bool {
+    let delay = Duration::from_secs((1_u64 << attempt.min(5)).min(30));
+    let next = attempt + 1;
+    sink.note(&format!("SFTP transfer interrupted; retry {next} in {}s", delay.as_secs()));
+    tokio::select! {
+        _ = cancel.cancelled() => false,
+        _ = tokio::time::sleep(delay) => true,
+    }
 }
 
 pub(crate) fn retryable(error: &anyhow::Error) -> bool {

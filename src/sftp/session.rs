@@ -104,16 +104,21 @@ where
         }
     };
     drop(interrupt);
-    result.map_err(|error| {
-        if let Some(ssh) = error.downcast_ref::<ssh2::Error>() {
-            // Preserve the typed code, not an untrusted server-supplied error
-            // message that could contain terminal escapes or echoed secrets.
-            anyhow::Error::new(ssh2::Error::from_errno(ssh.code()))
-                .context("SSH/SFTP operation failed")
-        } else {
-            error
-        }
-    })
+    result.map_err(sanitize_ssh_error)
+}
+
+pub(crate) fn sanitize_ssh_error(error: anyhow::Error) -> anyhow::Error {
+    let Some(ssh) = error.downcast_ref::<ssh2::Error>() else {
+        return error;
+    };
+    // Preserve the typed code, not an untrusted server-supplied error
+    // message that could contain terminal escapes or echoed secrets.
+    let sanitized = anyhow::Error::new(ssh2::Error::from_errno(ssh.code()))
+        .context("SSH/SFTP operation failed");
+    match error.downcast_ref::<super::transfer::CheckpointFailure>() {
+        Some(checkpoint) => sanitized.context(checkpoint.clone()),
+        None => sanitized,
+    }
 }
 
 pub(crate) fn verify_host(hosts: &KnownHosts, target: &SftpUrl, key: &[u8], kind: ssh2::HostKeyType) -> Result<()> {

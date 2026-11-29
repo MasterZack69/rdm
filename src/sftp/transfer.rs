@@ -47,7 +47,6 @@ impl Transfer {
         ensure!(limit == 0 || stamp.size <= limit, "SFTP file exceeds RDM_MAX_FILE_BYTES");
         let mut remote = sftp.open(self.target.path()).context("Cannot open remote SFTP file")?;
         ensure!(FileStamp::from_remote(&remote.stat()?)? == stamp, "Remote file changed while opening it");
-        self.destination.prepare()?;
         let path = self.destination.display_path()?;
         if self.destination.metadata()?.is_some() {
             match self.policy {
@@ -70,26 +69,52 @@ impl Transfer {
         sink.progress(partial.offset);
         sink.state(SlotState::Downloading);
         let copied = copy_data(&mut remote, &mut partial, stamp.size, cancel, sink.as_ref());
-        // Persist even a short successful write before a disk/network error.
-        let committed = partial.file.stream_position()?;
-        partial.checkpoint(committed)?;
-        copied?;
-        if FileStamp::from_remote(&remote.stat()?)? != stamp
-            || FileStamp::from_remote(&sftp.lstat(self.target.path())?)? != stamp
-        {
-            partial.invalidate()?;
-            anyhow::bail!("Remote file changed during the SFTP transfer");
+        if let Err(error) = copied {
+            // Persist any progress beyond the last durable checkpoint before
+            // surfacing a network/disk error or cancellation.
+            return Err(with_checkpoint(error, &mut partial));
         }
-        check_cancel(cancel)?;
-        if let Some(seconds) = stamp.modified {
-            let time = UNIX_EPOCH.checked_add(Duration::from_secs(seconds))
-                .context("Remote modification time is out of range")?;
-            partial.file.set_times(FileTimes::new().set_modified(time))?;
+        let finalize = (|| -> Result<()> {
+            if FileStamp::from_remote(&remote.stat()?)? != stamp
+                || FileStamp::from_remote(&sftp.lstat(self.target.path())?)? != stamp
+            {
+                partial.invalidate()?;
+                anyhow::bail!("Remote file changed during the SFTP transfer");
+            }
+            check_cancel(cancel)?;
+            if let Some(seconds) = stamp.modified {
+                let time = UNIX_EPOCH.checked_add(Duration::from_secs(seconds))
+                    .context("Remote modification time is out of range")?;
+                partial.file.set_times(FileTimes::new().set_modified(time))?;
+            }
+            sink.state(SlotState::Finishing);
+            check_cancel(cancel)?;
+            partial.publish(self.policy == ExistingPolicy::Overwrite)?;
+            Ok(())
+        })();
+        if let Err(error) = finalize {
+            return Err(with_checkpoint(error, &mut partial));
         }
-        sink.state(SlotState::Finishing);
-        check_cancel(cancel)?;
-        partial.publish(self.policy == ExistingPolicy::Overwrite)?;
         Ok(Outcome::Completed { path, bytes: stamp.size })
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct CheckpointFailure(String);
+
+impl std::fmt::Display for CheckpointFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "SFTP resume checkpoint was not saved: {}", self.0)
+    }
+}
+
+pub(crate) fn with_checkpoint(error: anyhow::Error, partial: &mut Partial) -> anyhow::Error {
+    match partial.checkpoint_progress() {
+        Ok(()) => error,
+        Err(checkpoint_error) => {
+            let summary = crate::ui::terminal_safe(&format!("{checkpoint_error:#}"));
+            error.context(CheckpointFailure(summary))
+        }
     }
 }
 

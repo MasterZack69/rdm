@@ -126,6 +126,47 @@ impl SftpUrl {
             path: path.to_path_buf(),
         })
     }
+
+    pub(crate) fn child_url_builder(&self) -> Result<ChildUrlBuilder<'_>> {
+        let scratch = Url::parse("sftp://x/")
+            .context("Failed to initialize SFTP URL builder")?;
+        let base_prefix = self.url.as_str().trim_end_matches('/');
+        let base_len = self.path.as_os_str().len();
+        Ok(ChildUrlBuilder { scratch, base_prefix, base_len })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn child_url(&self, relative: &str) -> Result<String> {
+        self.child_url_builder()?.build(relative)
+    }
+}
+
+pub(crate) struct ChildUrlBuilder<'a> {
+    scratch: Url,
+    base_prefix: &'a str,
+    base_len: usize,
+}
+
+impl ChildUrlBuilder<'_> {
+    pub(crate) fn build(&mut self, relative: &str) -> Result<String> {
+        ensure!(!relative.is_empty(), "Invalid SFTP path component");
+        let total_len = if self.base_len <= 1 {
+            1 + relative.len()
+        } else {
+            self.base_len + 1 + relative.len()
+        };
+        ensure!(total_len <= 4096, "SFTP path exceeds 4096 bytes");
+        self.scratch
+            .path_segments_mut()
+            .map_err(|()| anyhow::anyhow!("SFTP URL cannot hold a path"))?
+            .clear()
+            .extend(relative.split('/'));
+        let encoded_suffix = self.scratch.path();
+        let mut out = String::with_capacity(self.base_prefix.len() + encoded_suffix.len());
+        out.push_str(self.base_prefix);
+        out.push_str(encoded_suffix);
+        Ok(out)
+    }
 }
 
 pub(crate) fn validate_name(name: &str) -> Result<()> {

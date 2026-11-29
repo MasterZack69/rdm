@@ -3,7 +3,6 @@
 use anyhow::{Context, Result, ensure};
 use ssh2::{ErrorCode, Sftp};
 use std::collections::{HashSet, VecDeque};
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
@@ -86,8 +85,8 @@ fn scan(sftp: &Sftp, target: &SftpUrl, cancel: &CancellationToken) -> Result<Opt
     }
     ensure!(root_stat.is_dir(), "SFTP source is not a regular file or directory");
     let started = Instant::now();
-    let mut pending = VecDeque::from([(PathBuf::new(), 0_usize)]);
-    let mut seen = HashSet::new();
+    let mut url_builder = target.child_url_builder()?;
+    let mut pending = VecDeque::from([(String::new(), 0_usize)]);
     let mut files = Vec::new();
     let mut skipped = 0;
     let mut entries = 0;
@@ -97,49 +96,61 @@ fn scan(sftp: &Sftp, target: &SftpUrl, cancel: &CancellationToken) -> Result<Opt
         directories += 1;
         ensure!(directories <= MAX_DIRS && depth <= MAX_DEPTH, "SFTP directory scan limit exceeded");
         ensure!(started.elapsed() <= MAX_DURATION, "SFTP scan exceeded ten minutes");
-        let path = target.path().join(&relative);
+        let path = if relative.is_empty() {
+            target.path().to_path_buf()
+        } else {
+            target.path().join(&relative)
+        };
+        let path_len = path.as_os_str().len();
+        let sep_len = usize::from(path_len > 1);
         ensure!(sftp.realpath(&path)? == path, "SFTP directory changed to a symlink during scanning");
         let before = sftp.lstat(&path)?;
         ensure!(before.is_dir(), "SFTP directory changed while scanning");
         let mut directory = sftp.opendir(&path).context("Cannot open SFTP directory")?;
+        let mut seen = HashSet::<String>::new();
         loop {
             check_cancel(cancel)?;
             ensure!(started.elapsed() <= MAX_DURATION, "SFTP scan exceeded ten minutes");
-            let (name, listed) = match directory.readdir() {
+            let (raw_name, listed) = match directory.readdir() {
                 Ok(entry) => entry,
                 Err(error) if error.code() == ErrorCode::Session(DIRECTORY_EOF) => break,
                 Err(error) => return Err(error).context("SFTP directory enumeration failed"),
             };
             entries += 1;
             ensure!(entries <= MAX_ENTRIES, "SFTP entry scan limit exceeded");
-            let name = name.to_str().context("Non-UTF-8 SFTP filename")?;
+            let name = raw_name
+                .into_os_string()
+                .into_string()
+                .map_err(|_| anyhow::anyhow!("Non-UTF-8 SFTP filename"))?;
             if name == "." || name == ".." { continue; }
-            validate_name(name)?;
-            let child = relative.join(name);
-            ensure!(seen.insert(child.clone()), "SFTP server returned a duplicate directory entry");
-            let child_url = target.with_path(&target.path().join(&child))?;
+            validate_name(&name)?;
+            ensure!(!seen.contains(&name), "SFTP server returned a duplicate directory entry");
+            ensure!(path_len + sep_len + name.len() <= 4096, "SFTP path exceeds 4096 bytes");
             let complete = listed.perm.is_some()
                 && (!listed.is_file() || (listed.size.is_some() && listed.mtime.is_some()));
             let stat = if complete {
                 listed
             } else {
-                sftp.lstat(child_url.path()).context("Cannot inspect SFTP directory entry")?
+                sftp.lstat(&path.join(&name)).context("Cannot inspect SFTP directory entry")?
             };
             if stat.is_dir() {
                 ensure!(depth < MAX_DEPTH && pending.len() + directories < MAX_DIRS, "SFTP directory scan limit exceeded");
-                pending.push_back((child, depth + 1));
+                pending.push_back((join_relative(&relative, &name), depth + 1));
             } else if stat.is_file() {
                 let stamp = FileStamp::from_remote(&stat)?;
                 ensure!(files.len() < MAX_FILES, "SFTP file scan limit exceeded");
+                let relative_path = join_relative(&relative, &name);
+                let url = url_builder.build(&relative_path)?;
                 files.push(RemoteFile {
-                    url: child_url.as_str().to_owned(),
-                    relative_path: super::local::path_text(&child)?.to_owned(),
+                    url,
+                    relative_path,
                     size: stamp.size,
                     modified: stamp.modified,
                 });
             } else {
                 skipped += 1;
             }
+            seen.insert(name);
         }
         directory.close().context("Cannot close SFTP directory")?;
         let after = sftp.lstat(&path)?;
@@ -147,4 +158,16 @@ fn scan(sftp: &Sftp, target: &SftpUrl, cancel: &CancellationToken) -> Result<Opt
     }
     files.sort_by(|left, right| left.relative_path.cmp(&right.relative_path));
     Ok(Some(Listing { root_url: target.as_str().to_owned(), files, skipped }))
+}
+
+fn join_relative(parent: &str, name: &str) -> String {
+    if parent.is_empty() {
+        name.to_owned()
+    } else {
+        let mut out = String::with_capacity(parent.len() + 1 + name.len());
+        out.push_str(parent);
+        out.push('/');
+        out.push_str(name);
+        out
+    }
 }

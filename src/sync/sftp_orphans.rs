@@ -25,7 +25,7 @@ pub(super) fn matches_extension(path: &str, extensions: &Option<HashSet<String>>
 
 pub(super) fn collect(
     root: &Path,
-    keep: &HashSet<String>,
+    keep: &HashSet<&str>,
     extensions: &Option<HashSet<String>>,
     cancel: &CancellationToken,
 ) -> Result<Vec<Orphan>> {
@@ -104,7 +104,7 @@ mod tests {
         std::fs::create_dir(root.path().join(STATE_DIR)).unwrap();
         std::fs::write(root.path().join(STATE_DIR).join("saved.part"), b"partial").unwrap();
         std::os::unix::fs::symlink(outside.path(), root.path().join("linked")).unwrap();
-        let keep = HashSet::from([String::from("keep.flac")]);
+        let keep = HashSet::from(["keep.flac"]);
         let extensions = Some(HashSet::from([String::from("flac")]));
         let orphans = collect(root.path(), &keep, &extensions, &CancellationToken::new()).unwrap();
         assert_eq!(orphans.len(), 1);

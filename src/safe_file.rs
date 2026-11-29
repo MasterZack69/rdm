@@ -1182,7 +1182,11 @@ fn create_dirs_beneath_impl(root: &Path, relative: &Path) -> io::Result<()> {
 #[cfg(unix)]
 fn metadata_beneath_impl(root: &Path, relative: &Path) -> io::Result<Option<Metadata>> {
     let (dirs, name) = split_untrusted(relative)?;
-    let dir_fd = dir_beneath(root, &dirs, false)?;
+    let dir_fd = match dir_beneath(root, &dirs, false) {
+        Ok(fd) => fd,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
     let c_name = cstr(name)?;
 
     let mut stat: libc::stat = unsafe { std::mem::zeroed() };

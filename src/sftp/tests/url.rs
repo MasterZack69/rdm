@@ -48,7 +48,14 @@ fn filename_encoding_round_trips_without_double_decoding() {
     for path in ["/music/a%2Fb", "/music/a ?#.flac", "/music/हिन्दी.flac"] {
         let child = base.with_path(Path::new(path)).unwrap();
         assert_eq!(SftpUrl::parse(child.as_str()).unwrap().path(), Path::new(path));
+        let rel = path.strip_prefix("/music/").unwrap();
+        assert_eq!(base.child_url(rel).unwrap(), child.as_str());
     }
+    let root = SftpUrl::parse("sftp://alice@example.test/").unwrap();
+    assert_eq!(
+        root.child_url("nested/odd %#.FLAC").unwrap(),
+        root.with_path(Path::new("/nested/odd %#.FLAC")).unwrap().as_str(),
+    );
     let literal = SftpUrl::parse("sftp://alice@example.test/%252Fetc").unwrap();
     assert_eq!(literal.path(), Path::new("/%2Fetc"));
     assert!(literal.as_str().contains("%252F"));
