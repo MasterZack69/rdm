@@ -45,9 +45,19 @@ pub async fn list(
     allow_private: bool,
     cancel: CancellationToken,
 ) -> Result<Option<Listing>> {
+    list_scoped(url, options, allow_private, cancel, false).await
+}
+
+pub(crate) async fn list_scoped(
+    url: &str,
+    options: &SftpOptions,
+    allow_private: bool,
+    cancel: CancellationToken,
+    no_folders: bool,
+) -> Result<Option<Listing>> {
     with_session(
         SftpUrl::parse(url)?, Arc::clone(&options.authentication), allow_private, cancel,
-        |_, sftp, target, cancel| scan(sftp, target, cancel),
+        move |_, sftp, target, cancel| scan(sftp, target, cancel, no_folders),
     ).await
 }
 
@@ -76,7 +86,12 @@ pub async fn discover_files(
     }).collect()))
 }
 
-fn scan(sftp: &Sftp, target: &SftpUrl, cancel: &CancellationToken) -> Result<Option<Listing>> {
+fn scan(
+    sftp: &Sftp,
+    target: &SftpUrl,
+    cancel: &CancellationToken,
+    no_folders: bool,
+) -> Result<Option<Listing>> {
     check_cancel(cancel)?;
     ensure!(sftp.realpath(target.path())?.as_path() == target.path(), "SFTP paths must be canonical; remote symlinks are not followed");
     let root_stat = sftp.lstat(target.path()).context("Cannot inspect SFTP source")?;
@@ -133,6 +148,10 @@ fn scan(sftp: &Sftp, target: &SftpUrl, cancel: &CancellationToken) -> Result<Opt
             } else {
                 sftp.lstat(&path.join(&name)).context("Cannot inspect SFTP directory entry")?
             };
+            if stat.is_dir() && no_folders {
+                seen.insert(name);
+                continue;
+            }
             if stat.is_dir() {
                 ensure!(depth < MAX_DEPTH && pending.len() + directories < MAX_DIRS, "SFTP directory scan limit exceeded");
                 pending.push_back((join_relative(&relative, &name), depth + 1));

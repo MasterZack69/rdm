@@ -1,4 +1,4 @@
-//! Value parsers, the limits they enforce, and `--ext` normalisation.
+//! Value parsers, the limits they enforce, and `--ew` normalisation.
 
 use std::collections::HashSet;
 
@@ -84,7 +84,7 @@ pub fn parse_retry_target(value: &str) -> Result<RetryTarget, String> {
     }
 }
 
-/// Normalises `--ext` values into the set [`crate::sync`] expects.
+/// Normalises `--ew` values into the set [`crate::sync`] expects.
 ///
 /// Accepts repeated flags and comma separated lists, tolerates a leading dot,
 /// and is case insensitive. Returns `None` when no usable extension was given,

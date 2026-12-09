@@ -125,7 +125,7 @@ fn plan_mirror(
     listing: sftp::Listing,
     folder_prefix: Option<&str>,
     delete: bool,
-    extensions: &Option<HashSet<String>>,
+    extensions: &super::Filter,
     compare: Compare,
     window: u64,
     cancel: &CancellationToken,
@@ -222,7 +222,7 @@ pub(super) async fn run(
     requested_connections: Option<usize>,
     parallel: usize,
     delete: bool,
-    extensions: Option<HashSet<String>>,
+    extensions: super::Filter,
     allow_private: bool,
     output_dir: Option<String>,
     cancel: CancellationToken,
@@ -232,10 +232,23 @@ pub(super) async fn run(
     let window = modify_window()?;
     let target = SftpUrl::parse(url)?;
     let options = SftpOptions::from_config(cfg)?;
-    let listing = sftp::list(url, &options, allow_private, cancel.clone()).await?
-        .context("SFTP sync requires a directory, not a single file")?;
-    ensure!(!cancel.is_cancelled(), "SFTP sync cancelled during scanning");
-    ensure!(!delete || listing.skipped == 0, "SFTP listing omitted symlinks or special files; refusing --delete");
+    let listing = sftp::list_scoped(
+        url,
+        &options,
+        allow_private,
+        cancel.clone(),
+        extensions.no_folders,
+    )
+    .await?
+    .context("SFTP sync requires a directory, not a single file")?;
+    ensure!(
+        !cancel.is_cancelled(),
+        "SFTP sync cancelled during scanning"
+    );
+    ensure!(
+        !delete || listing.skipped == 0,
+        "SFTP listing omitted symlinks or special files; refusing --delete"
+    );
     let root = std::path::absolute(output_dir.as_deref().unwrap_or(&cfg.download_dir))?;
     if requested_connections.is_some_and(|count| count > 1) {
         eprintln!("  SFTP uses one stream per file; -p controls concurrent files.");
@@ -314,11 +327,20 @@ pub(super) async fn run(
         let listing = listing.context("Missing SFTP listing for deletion check")?;
         // A listing is not a server-side snapshot. Re-read it immediately
         // before deleting so a tree that changed during download is refused.
-        let refreshed = sftp::list(url, &options, allow_private, cancel.clone()).await?
-            .context("SFTP source stopped being a directory; refusing deletion")?;
-        ensure!(refreshed == listing, "SFTP tree changed during sync; no orphan deletion performed");
-        let local_total =
-            plan.current + plan.retimed + plan.busy + download_count + orphans.len();
+        let refreshed = sftp::list_scoped(
+            url,
+            &options,
+            allow_private,
+            cancel.clone(),
+            extensions.no_folders,
+        )
+        .await?
+        .context("SFTP source stopped being a directory; refusing deletion")?;
+        ensure!(
+            refreshed == listing,
+            "SFTP tree changed during sync; no orphan deletion performed"
+        );
+        let local_total = plan.current + plan.retimed + plan.busy + download_count + orphans.len();
         if !confirm_bulk_delete(orphans.len(), local_total) {
             return Ok(());
         }
@@ -382,7 +404,7 @@ mod tests {
                 listing_copy,
                 None,
                 false,
-                &None,
+                &Default::default(),
                 Compare::Size,
                 2,
                 &plan_cancel,
@@ -406,7 +428,7 @@ mod tests {
                 listing,
                 None,
                 false,
-                &None,
+                &Default::default(),
                 Compare::Size,
                 2,
                 &cancel,
@@ -433,7 +455,7 @@ mod tests {
             listing.clone(),
             None,
             true,
-            &None,
+            &Default::default(),
             Compare::Size,
             2,
             &CancellationToken::new(),
@@ -449,7 +471,7 @@ mod tests {
             listing,
             None,
             true,
-            &None,
+            &Default::default(),
             Compare::Size,
             2,
             &CancellationToken::new(),
@@ -473,7 +495,7 @@ mod tests {
             listing,
             None,
             true,
-            &None,
+            &Default::default(),
             Compare::Size,
             2,
             &CancellationToken::new(),

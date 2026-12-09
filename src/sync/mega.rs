@@ -12,7 +12,7 @@ use crate::ui;
 use crate::ui::ProgressSink;
 
 use super::orphans::{collect_listing_orphans, remove_empty_dirs};
-use super::paths::{file_has_ext, join_relative};
+use super::paths::join_relative;
 use super::report::{confirm_bulk_delete, print_sample};
 
 /// Mirrors a MEGA folder share.
@@ -33,7 +33,7 @@ pub(super) async fn run_mega(
     workers: usize,
     delete: bool,
     explicit_dir: Option<&str>,
-    ext_filter: Option<HashSet<String>>,
+    ext_filter: super::Filter,
     cancel: CancellationToken,
 ) -> Result<()> {
     let client = reqwest::Client::new();
@@ -60,23 +60,24 @@ pub(super) async fn run_mega(
         return Ok(());
     }
 
-    let total_before_filter = entries.len();
-
-    if let Some(exts) = ext_filter.as_ref() {
-        entries.retain(|e| {
-            let name = e.path.last().map(|n| n.to_lowercase()).unwrap_or_default();
-            file_has_ext(&name, exts)
+    if ext_filter.no_folders {
+        entries.retain(|entry| match link.node.as_deref() {
+            Some(node) => {
+                entry.handle == node || entry.ancestors.last().is_some_and(|parent| parent == node)
+            }
+            None => entry.ancestors.is_empty(),
         });
-
-        let mut sorted: Vec<&str> = exts.iter().map(|s| s.as_str()).collect();
-        sorted.sort();
-        eprintln!(
-            "  \u{1f50e} Filter: {} → {} file(s) matching .{}",
-            total_before_filter,
-            entries.len(),
-            sorted.join(", ."),
-        );
     }
+    if ext_filter.no_folders && link.node.is_some() {
+        for entry in &mut entries {
+            if let Some(name) = entry.path.pop() {
+                entry.path = vec![name];
+            }
+        }
+    }
+    ext_filter.retain(&mut entries, |entry| {
+        entry.path.last().map(String::as_str).unwrap_or_default()
+    });
 
     if entries.is_empty() {
         eprintln!("  \u{274c} No files match the extension filter");
@@ -320,7 +321,9 @@ pub(super) async fn run_mega(
         }
 
         progress.finish(&format!("{} file(s) deleted", deleted));
-        remove_empty_dirs(&base, Path::new(""));
+        if !ext_filter.no_folders {
+            remove_empty_dirs(&base, Path::new(""));
+        }
 
         if delete_failed > 0 {
             eprintln!("  \u{26a0} Failed to delete {} file(s)", delete_failed);

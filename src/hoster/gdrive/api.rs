@@ -226,6 +226,7 @@ pub(super) async fn walk(
     session: &Session,
     root: &str,
     options: &GdriveOptions,
+    no_folders: bool,
 ) -> Result<Listing> {
     let mut files: Vec<RemoteFile> = Vec::new();
     let mut dirs: Vec<PathBuf> = Vec::new();
@@ -271,6 +272,9 @@ pub(super) async fn walk(
                 let mime = item.mime_type.as_deref().unwrap_or_default();
 
                 if mime == FOLDER_MIME {
+                    if no_folders {
+                        continue;
+                    }
                     let dir = unique(&mut taken, parent.join(&name));
                     stack.push((id.to_owned(), dir.clone()));
                     dirs.push(dir);
@@ -511,6 +515,7 @@ pub(super) async fn scrape_folder(
     client: &Client,
     root: &str,
     options: &GdriveOptions,
+    no_folders: bool,
 ) -> Result<Listing> {
     let mut pending = vec![(root.to_owned(), PathBuf::new())];
     // Every id this walk has accounted for. The page links to the folder it is
@@ -540,6 +545,9 @@ pub(super) async fn scrape_folder(
                         continue;
                     }
                     listed += 1;
+                    if no_folders {
+                        continue;
+                    }
                     let dir = unique(&mut taken, parent.join(safe_component(&text)));
                     pending.push((id, dir.clone()));
                     dirs.push(dir);

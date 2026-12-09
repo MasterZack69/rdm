@@ -38,3 +38,5 @@ RDM_GDRIVE_API_KEY=AIza... rdm 'https://drive.google.com/drive/folders/...'
 ```
 
 The environment variable wins. To make one: Google Cloud console → enable the Drive API → Credentials → API key.
+
+Use `rdm sync --no-folders` for top-level files only. Use `--ew` to include extensions or `--eb` to exclude them.

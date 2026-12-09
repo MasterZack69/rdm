@@ -333,9 +333,19 @@ pub async fn resolve(client: Client, url: &str, options: &GdriveOptions) -> Resu
 /// states nothing. `api::scrape_folder` warns on stderr when a listing comes
 /// back at the length the page stops at.
 pub async fn list_folder(folder: &Folder, options: &GdriveOptions) -> Result<Listing> {
+    list_folder_scoped(folder, options, false).await
+}
+
+pub(crate) async fn list_folder_scoped(
+    folder: &Folder,
+    options: &GdriveOptions,
+    no_folders: bool,
+) -> Result<Listing> {
     match &folder.source {
-        FolderSource::Api(session) => api::walk(session, &folder.id, options).await,
-        FolderSource::Page(client) => api::scrape_folder(client, &folder.id, options).await,
+        FolderSource::Api(session) => api::walk(session, &folder.id, options, no_folders).await,
+        FolderSource::Page(client) => {
+            api::scrape_folder(client, &folder.id, options, no_folders).await
+        }
     }
 }
 

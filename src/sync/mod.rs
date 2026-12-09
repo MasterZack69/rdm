@@ -34,3 +34,42 @@ mod sftp;
 mod sftp_orphans;
 
 pub use dispatch::run;
+
+#[derive(Clone, Default)]
+pub struct Filter {
+    pub whitelist: Option<std::collections::HashSet<String>>,
+    pub blacklist: Option<std::collections::HashSet<String>>,
+    pub no_folders: bool,
+}
+
+impl Filter {
+    fn retain<T>(&self, files: &mut Vec<T>, filename: impl Fn(&T) -> &str) {
+        if self.whitelist.is_some() || self.blacklist.is_some() {
+            let total = files.len();
+            files.retain(|file| self.accepts(filename(file)));
+            eprintln!(
+                "  🔎 Extension filters selected {} of {total} files",
+                files.len()
+            );
+        }
+    }
+
+    fn accepts(&self, name: &str) -> bool {
+        self.whitelist
+            .as_ref()
+            .is_none_or(|set| paths::file_has_ext(name, set))
+            && !self
+                .blacklist
+                .as_ref()
+                .is_some_and(|set| paths::file_has_ext(name, set))
+    }
+}
+
+impl From<Option<std::collections::HashSet<String>>> for Filter {
+    fn from(whitelist: Option<std::collections::HashSet<String>>) -> Self {
+        Self {
+            whitelist,
+            ..Self::default()
+        }
+    }
+}

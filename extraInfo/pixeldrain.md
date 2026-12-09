@@ -47,7 +47,7 @@ A file with a `download_speed_limit` is capped whatever the connection count, so
 ## Mirroring a list
 
 ```
-rdm sync https://pixeldrain.com/l/AbCdEf12 [-o dir] [-c N] [-e mkv,flac] [-d]
+rdm sync https://pixeldrain.com/l/AbCdEf12 [-o dir] [-c N] [--ew mkv,flac] [--eb tmp] [-d]
 ```
 
 One request returns every file's name and size, so the diff costs a `stat` per file rather than a request. The mirror gets its own directory named after the list title unless `-o` says otherwise. A wrong-sized file is removed and refetched (keeping its `.part`/`.rdm` so an interrupted mirror resumes); an entry with no size is counted `Unverified`; `-d` deletes local files the list no longer has, and is skipped if anything could not be read.

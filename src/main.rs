@@ -115,7 +115,9 @@ fn main() -> Result<()> {
             opts,
             parallel,
             delete,
-            ext,
+            ew,
+            eb,
+            no_folders,
         }) => {
             // Dropbox shares cannot be diffed: a share link is
             // one file, or one folder that Dropbox zips before serving. Either
@@ -129,7 +131,11 @@ fn main() -> Result<()> {
             }
 
             let parallel = parallel.unwrap_or(cfg.queue_parallel);
-            let ext_filter = normalize_extensions(&ext);
+            let ext_filter = sync::Filter {
+                whitelist: normalize_extensions(&ew),
+                blacklist: normalize_extensions(&eb),
+                no_folders,
+            };
             let allow_private = opts.allow_private;
 
             // Sync resolves the connection count itself: `-c` means MEGA

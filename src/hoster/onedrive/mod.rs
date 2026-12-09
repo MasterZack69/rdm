@@ -454,7 +454,15 @@ pub async fn download_folder(
 
 /// Walks a folder share without downloading anything.
 pub async fn list_folder(folder: &Folder, options: &OneDriveOptions) -> Result<Listing> {
-    walk(&folder.session, &folder.id, options).await
+    list_folder_scoped(folder, options, false).await
+}
+
+pub(crate) async fn list_folder_scoped(
+    folder: &Folder,
+    options: &OneDriveOptions,
+    no_folders: bool,
+) -> Result<Listing> {
+    walk(&folder.session, &folder.id, options, no_folders).await
 }
 
 /// Creates the download root and every directory the walk saw.
@@ -742,7 +750,12 @@ async fn root_item(session: &Session, url: &str, options: &OneDriveOptions) -> R
 ///
 /// An explicit stack rather than recursion: an async fn that calls itself has to
 /// be boxed, and the stack keeps the collision bookkeeping in one place.
-async fn walk(session: &Session, root: &str, options: &OneDriveOptions) -> Result<Listing> {
+async fn walk(
+    session: &Session,
+    root: &str,
+    options: &OneDriveOptions,
+    no_folders: bool,
+) -> Result<Listing> {
     let mut files: Vec<RemoteFile> = Vec::new();
     let mut dirs: Vec<PathBuf> = Vec::new();
     let mut taken: HashSet<PathBuf> = HashSet::new();
@@ -782,6 +795,9 @@ async fn walk(session: &Session, root: &str, options: &OneDriveOptions) -> Resul
                         });
                     }
                     Some(Child::Folder { id }) => {
+                        if no_folders {
+                            continue;
+                        }
                         let dir = unique(&mut taken, parent.join(&name));
                         dirs.push(dir.clone());
                         stack.push((id.to_owned(), dir));

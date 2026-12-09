@@ -6,7 +6,7 @@ Share links work as they come out of the browser:
 rdm 'https://1drv.ms/f/c/abc123/AbCdEfGh'
 rdm 'https://1drv.ms/u/s!AbCdEfGhIjKl' -o ~/Videos/lecture.mp4
 rdm queue add 'https://1drv.ms/f/c/abc123/AbCdEfGh'
-rdm sync 'https://1drv.ms/f/c/abc123/AbCdEfGh' -o ~/Music -e flac
+rdm sync 'https://1drv.ms/f/c/abc123/AbCdEfGh' -o ~/Music --ew flac
 ```
 
 Quote the link. Share links often carry a `?e=...` tail, and an unquoted `?` is a glob pattern your shell will either mangle or refuse outright.
@@ -21,3 +21,5 @@ Notes:
 - **A folder link is one queue item.** `rdm queue add` stores the link and the whole folder downloads inside that single row; `queue retry failed` picks up where it stopped.
 - **`rdm sync` mirrors a folder.** Sizes come with the listing, so a matching size is up to date, a wrong size is refetched, and a file with no reported size is counted `Unverified`. `--delete` refuses if any child could not be read.
 - **No integrity check.** A finished file is only verified against its advertised length.
+
+Use `rdm sync --no-folders` for top-level files only. Use `--ew` to include extensions or `--eb` to exclude them.

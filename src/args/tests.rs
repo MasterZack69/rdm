@@ -46,14 +46,23 @@ fn help_footers_only_mention_present_flags() {
         root.contains("-p, --parallel"),
         "root promises -p in its footer"
     );
-    // -d/-e are sync-only and must not leak into the root help.
+    // -d/--ew are sync-only and must not leak into the root help.
     assert!(!root.contains("--delete"));
-    assert!(!root.contains("--ext"));
+    assert!(!root.contains("--ew"));
 
     let sync = render_help(&["rdm", "sync"]);
     assert!(sync.contains("-p, --parallel"));
     assert!(sync.contains("-d, --delete"));
-    assert!(sync.contains("-e, --ext"));
+    for flag in [
+        "--ew",
+        "--ext-whitelist",
+        "--eb",
+        "--ext-blacklist",
+        "--no-folders",
+        "--nf",
+    ] {
+        assert!(sync.contains(flag));
+    }
     assert!(sync.contains("-c/-p"));
 
     let start = render_help(&["rdm", "queue", "start"]);
@@ -63,7 +72,7 @@ fn help_footers_only_mention_present_flags() {
     let download = render_help(&["rdm", "download"]);
     assert!(!download.contains("--parallel"));
     assert!(!download.contains("--delete"));
-    assert!(!download.contains("--ext"));
+    assert!(!download.contains("--ew"));
     assert!(!download.contains("-c/-p"));
 
     let add = render_help(&["rdm", "queue", "add"]);
@@ -71,10 +80,10 @@ fn help_footers_only_mention_present_flags() {
 }
 
 /// `-p` is meaningful at the root only because a listing URL is expanded
-/// into the queue. `-d`/`-e` have no root meaning and stay rejected.
+/// into the queue. `-d`/`--ew` have no root meaning and stay rejected.
 #[test]
 fn sync_only_flags_are_rejected_at_root() {
-    for flag in ["-d", "--delete", "-e", "--ext"] {
+    for flag in ["-d", "--delete", "--ew", "--eb", "--no-folders"] {
         assert!(Cli::try_parse_from(["rdm", "https://e.com/f.zip", flag]).is_err());
     }
     assert!(Cli::try_parse_from(["rdm", "download", "https://e.com/f", "-d"]).is_err());
@@ -261,8 +270,11 @@ fn sync_parses_every_option() {
         "-p",
         "4",
         "--delete",
-        "--ext",
+        "--ext-whitelist",
         "flac,mkv",
+        "--ext-blacklist",
+        ".tmp,bak",
+        "--nf",
     ]);
     match cli.command {
         Some(Command::Sync {
@@ -270,14 +282,18 @@ fn sync_parses_every_option() {
             opts,
             parallel,
             delete,
-            ext,
+            ew,
+            eb,
+            no_folders,
         }) => {
             assert_eq!(url, "https://example.com/music/");
             assert_eq!(opts.output.as_deref(), Some("/data/music"));
             assert_eq!(opts.connections, Some(8));
             assert_eq!(parallel, Some(4));
             assert!(delete);
-            assert_eq!(ext, vec!["flac".to_owned(), "mkv".to_owned()]);
+            assert_eq!(eb, [".tmp", "bak"]);
+            assert!(no_folders);
+            assert_eq!(ew, vec!["flac".to_owned(), "mkv".to_owned()]);
         }
         other => panic!("expected sync, got {other:?}"),
     }
@@ -290,7 +306,7 @@ fn sync_short_flags_work() {
         "sync",
         "https://e.com/d/",
         "-d",
-        "-e",
+        "--ew",
         "mkv",
         "-p",
         "2",
@@ -299,12 +315,12 @@ fn sync_short_flags_work() {
         Some(Command::Sync {
             parallel,
             delete,
-            ext,
+            ew,
             ..
         }) => {
             assert_eq!(parallel, Some(2));
             assert!(delete);
-            assert_eq!(ext, vec!["mkv".to_owned()]);
+            assert_eq!(ew, vec!["mkv".to_owned()]);
         }
         other => panic!("expected sync, got {other:?}"),
     }
@@ -318,13 +334,13 @@ fn sync_defaults_are_left_unresolved() {
             opts,
             parallel,
             delete,
-            ext,
+            ew,
             ..
         }) => {
             assert_eq!(opts.connections, None);
             assert_eq!(parallel, None);
             assert!(!delete);
-            assert!(ext.is_empty());
+            assert!(ew.is_empty());
         }
         other => panic!("expected sync, got {other:?}"),
     }
@@ -503,16 +519,31 @@ fn config_subcommand_parses() {
     assert!(matches!(cli.command, Some(Command::Config)));
 }
 
-// \u{2500}\u{2500} --ext \u{2500}\u{2500}
+// \u{2500}\u{2500} --ew \u{2500}\u{2500}
 
 #[test]
 fn repeated_ext_flags_accumulate() {
-    let cli = parse(&["rdm", "sync", "https://e.com/d/", "-e", "flac", "-e", "mkv"]);
+    let cli = parse(&[
+        "rdm",
+        "sync",
+        "https://e.com/d/",
+        "--ew",
+        "flac",
+        "--ew",
+        "mkv",
+    ]);
     match cli.command {
-        Some(Command::Sync { ext, .. }) => {
-            let set = normalize_extensions(&ext).expect("expected a filter");
+        Some(Command::Sync { ew, .. }) => {
+            let set = normalize_extensions(&ew).expect("expected a filter");
             assert!(set.contains("flac") && set.contains("mkv"));
         }
         other => panic!("expected sync, got {other:?}"),
+    }
+}
+
+#[test]
+fn sync_rejects_old_extension_flags() {
+    for flag in ["-e", "--ext"] {
+        assert!(Cli::try_parse_from(["rdm", "sync", "https://e.com/", flag, "jpg"]).is_err());
     }
 }

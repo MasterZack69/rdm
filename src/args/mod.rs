@@ -6,7 +6,7 @@
 //!
 //! - `cli`: the root command and the options every download path shares.
 //! - `commands`: the subcommand tree and its argument value types.
-//! - `parse`: value parsers, their limits, and `--ext` normalisation.
+//! - `parse`: value parsers, their limits, and `--ew` normalisation.
 //!
 //! ## Why the options are `Option<T>`
 //!
@@ -27,7 +27,7 @@
 //! URL turns out to be a directory listing. It is deliberately *not* part of
 //! [`DownloadOpts`], which would wrongly add it to `download` and `queue add`.
 //!
-//! `-d/--delete` and `-e/--ext` belong to `sync` alone.
+//! `-d/--delete` and `--ew` belong to `sync` alone.
 //!
 //! ## Hoster links are not special here
 //!

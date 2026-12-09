@@ -50,14 +50,18 @@ If you have set up the path variable like a normal person then you can reproduce
 ## Sync
 
 ```
-rdm sync <URL> [-o dir] [-c N] [-p N] [-d] [-e flac,mkv]
+rdm sync <URL> [-o dir] [-c N] [-p N] [-d] [--ew flac,mkv] [--eb tmp,bak] [--no-folders]
 
   -p, --parallel <N>   Files to download concurrently [default: queue_parallel from config]
   -d, --delete         Delete local files that no longer exist on the remote
-  -e, --ext <EXT>      Only sync these extensions (repeatable or comma separated)
+      --eb <EXT>       Skip these extensions (repeatable or comma separated)
+      --no-folders     Sync only top-level files and leave local subfolders alone
+      --ew <EXT>       Only sync these extensions (repeatable or comma separated)
 ```
 
-`-o` sets the output path only for a sync, not a filename. `-e` takes a comma separated list or repeated flags, with or without leading dots, and is case insensitive: `-e flac,mkv` and `-e .flac -e .MKV` do the same thing.
+`-o` sets the output path only for a sync, not a filename. `--ew` takes a comma separated list or repeated flags, with or without leading dots, and is case insensitive: `--ew flac,mkv` and `--ew .flac --ew .MKV` do the same thing. `--eb` accepts the same syntax. When both filters match, `--eb` wins. You can also spell `--ew` as `--ext-whitelist`, `--eb` as `--ext-blacklist`, and `--no-folders` as `--nf`.
+
+For a plain HTTP directory listing, `--no-folders` skips orphan deletion. The HTTP mirror needs a shared directory prefix to identify a safe deletion root.
 
 ## Queue
 

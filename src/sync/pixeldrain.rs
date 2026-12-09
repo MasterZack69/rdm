@@ -10,7 +10,6 @@ use crate::hoster::pixeldrain;
 use crate::ui;
 
 use super::orphans::{collect_listing_orphans, remove_empty_dirs};
-use super::paths::file_has_ext;
 use super::report::{confirm_bulk_delete, print_sample};
 
 /// Mirrors a pixeldrain list.
@@ -33,7 +32,7 @@ pub(super) async fn run_pixeldrain(
     workers: usize,
     delete: bool,
     explicit_dir: Option<&str>,
-    ext_filter: Option<HashSet<String>>,
+    ext_filter: super::Filter,
     cancel: CancellationToken,
 ) -> Result<()> {
     let options = pixeldrain::PixeldrainOptions {
@@ -54,20 +53,7 @@ pub(super) async fn run_pixeldrain(
     };
 
     let mut files: Vec<pixeldrain::RemoteFile> = list.files().to_vec();
-    let total_before_filter = files.len();
-
-    if let Some(exts) = ext_filter.as_ref() {
-        files.retain(|file| file_has_ext(&file.name, exts));
-
-        let mut sorted: Vec<&str> = exts.iter().map(|s| s.as_str()).collect();
-        sorted.sort();
-        eprintln!(
-            "  \u{1f50e} Filter: {} → {} file(s) matching .{}",
-            total_before_filter,
-            files.len(),
-            sorted.join(", ."),
-        );
-    }
+    ext_filter.retain(&mut files, |file| &file.name);
 
     if files.is_empty() {
         eprintln!("  \u{274c} No files found in that pixeldrain list");
@@ -278,7 +264,9 @@ pub(super) async fn run_pixeldrain(
         }
 
         progress.finish(&format!("{} file(s) deleted", deleted));
-        remove_empty_dirs(&base, Path::new(""));
+        if !ext_filter.no_folders {
+            remove_empty_dirs(&base, Path::new(""));
+        }
 
         if delete_failed > 0 {
             eprintln!("  \u{26a0} Failed to delete {} file(s)", delete_failed);

@@ -33,7 +33,7 @@ use crate::secret_url;
 use crate::ui;
 
 use super::orphans::{collect_orphan_files, remove_empty_dirs};
-use super::paths::{extract_filename, file_has_ext, local_path};
+use super::paths::{extract_filename, local_path};
 use super::report::{confirm_bulk_delete, print_sample};
 
 #[allow(clippy::too_many_arguments)]
@@ -43,7 +43,7 @@ pub async fn run(
     requested_connections: Option<usize>,
     parallel: usize,
     delete: bool,
-    ext_filter: Option<HashSet<String>>,
+    ext_filter: super::Filter,
     allow_private: bool,
     output_dir: Option<String>,
     cancel: CancellationToken,
@@ -154,11 +154,11 @@ pub async fn run(
         }
     }
 
-    let files = scrape::discover_files(url, false, allow_private)
+    let files = scrape::discover_http_files(url, false, allow_private, ext_filter.no_folders)
         .await
         .context("Failed to scan remote directory")?;
 
-    let files = match files {
+    let mut files = match files {
         Some(f) if !f.is_empty() => f,
         _ => {
             eprintln!(
@@ -174,29 +174,7 @@ pub async fn run(
         return Ok(());
     }
 
-    let total_before_filter = files.len();
-
-    let files: Vec<scrape::DiscoveredFile> = match &ext_filter {
-        Some(exts) => files
-            .into_iter()
-            .filter(|f| {
-                let name = extract_filename(&f.relative_path).to_lowercase();
-                file_has_ext(&name, exts)
-            })
-            .collect(),
-        None => files,
-    };
-
-    if let Some(exts) = ext_filter.as_ref() {
-        let mut sorted: Vec<&str> = exts.iter().map(|s| s.as_str()).collect();
-        sorted.sort();
-        eprintln!(
-            "  \u{1f50e} Filter: {} → {} file(s) matching .{}",
-            total_before_filter,
-            files.len(),
-            sorted.join(", ."),
-        );
-    }
+    ext_filter.retain(&mut files, |file| extract_filename(&file.relative_path));
 
     if files.is_empty() {
         eprintln!("  \u{274c} No files match the extension filter");
@@ -209,7 +187,12 @@ pub async fn run(
     // written to disk, so `--delete` was comparing two different alphabets.
     let remote_decoded: HashSet<String> = files.iter().map(|f| f.relative_path.clone()).collect();
 
-    let sync_root_result = derive_sync_root(cfg, &files);
+    // A top-level filename cannot establish a directory for orphan removal.
+    let sync_root_result = if ext_filter.no_folders {
+        SyncRoot::Empty
+    } else {
+        derive_sync_root(cfg, &files)
+    };
 
     if delete {
         match &sync_root_result {
@@ -532,7 +515,9 @@ pub async fn run(
             }
 
             progress.finish(&format!("{} file(s) deleted", deleted));
-            remove_empty_dirs(download_root, Path::new(prefix));
+            if !ext_filter.no_folders {
+                remove_empty_dirs(download_root, Path::new(prefix));
+            }
         }
 
         if delete_failed > 0 {

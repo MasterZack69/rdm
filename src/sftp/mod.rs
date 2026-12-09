@@ -21,6 +21,7 @@ pub(crate) use checkpoint::discard_state;
 pub use commands::{CommandMode, run};
 pub use download::download;
 pub use options::SftpOptions;
+pub(crate) use scan::list_scoped;
 pub use scan::{Listing, RemoteFile, discover_files, list};
 pub use url::{SftpUrl, is_sftp_url};
 

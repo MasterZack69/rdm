@@ -10,7 +10,7 @@ use crate::hoster::gdrive;
 use crate::ui;
 
 use super::orphans::{collect_listing_orphans, remove_empty_dirs};
-use super::paths::{file_has_ext, relative_key};
+use super::paths::relative_key;
 use super::report::{confirm_bulk_delete, print_sample};
 
 /// Mirrors a Google Drive folder.
@@ -30,7 +30,7 @@ pub(super) async fn run_gdrive(
     workers: usize,
     delete: bool,
     explicit_dir: Option<&str>,
-    ext_filter: Option<HashSet<String>>,
+    ext_filter: super::Filter,
     cancel: CancellationToken,
 ) -> Result<()> {
     let key = cfg.gdrive_key();
@@ -52,25 +52,12 @@ pub(super) async fn run_gdrive(
         ),
     };
 
-    let listing = gdrive::list_folder(&folder, &options)
+    let listing = gdrive::list_folder_scoped(&folder, &options, ext_filter.no_folders)
         .await
         .context("Failed to list the Google Drive folder")?;
 
     let mut files = listing.files;
-    let total_before_filter = files.len();
-
-    if let Some(exts) = ext_filter.as_ref() {
-        files.retain(|file| file_has_ext(&file.name, exts));
-
-        let mut sorted: Vec<&str> = exts.iter().map(|s| s.as_str()).collect();
-        sorted.sort();
-        eprintln!(
-            "  \u{1f50e} Filter: {} → {} file(s) matching .{}",
-            total_before_filter,
-            files.len(),
-            sorted.join(", ."),
-        );
-    }
+    ext_filter.retain(&mut files, |file| &file.name);
 
     if files.is_empty() {
         eprintln!("  \u{274c} No files found in that Google Drive folder");
@@ -293,7 +280,9 @@ pub(super) async fn run_gdrive(
         }
 
         progress.finish(&format!("{} file(s) deleted", deleted));
-        remove_empty_dirs(&base, Path::new(""));
+        if !ext_filter.no_folders {
+            remove_empty_dirs(&base, Path::new(""));
+        }
 
         if delete_failed > 0 {
             eprintln!("  \u{26a0} Failed to delete {} file(s)", delete_failed);

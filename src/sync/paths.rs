@@ -44,8 +44,8 @@ pub(super) fn relative_key(relative: &Path) -> String {
     relative.to_string_lossy().replace('\\', "/")
 }
 
-pub(super) fn extract_filename(path: &str) -> String {
-    path.rsplit('/').next().unwrap_or(path).to_owned()
+pub(super) fn extract_filename(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
 }
 
 pub(super) fn file_has_ext(filename: &str, exts: &HashSet<String>) -> bool {

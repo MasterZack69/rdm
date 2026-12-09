@@ -18,3 +18,4 @@ Notes:
 - **Queued MEGA links run one at a time**, regardless of `-p`. The quota is per-IP, so three at once is not faster — it just hits the limit three times as often.
 - **On quota (HTTP 509)** rdm backs off and waits. Connect a VPN and it notices the new IP and resumes early.
 
+Use `rdm sync --no-folders` for top-level files only. Use `--ew` to include extensions or `--eb` to exclude them.

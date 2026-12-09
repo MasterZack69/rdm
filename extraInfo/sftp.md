@@ -8,7 +8,7 @@ rdm download 'sftp://alice@files.example.com/home/alice/archive.tar' -o archive.
 rdm 'sftp://alice@files.example.com/home/alice/music/' -o music -p 3
 rdm queue add 'sftp://alice@files.example.com/home/alice/music/'
 rdm sync 'sftp://alice@files.example.com/home/alice/music/' -o /data/music -p 3
-rdm sync 'sftp://alice@files.example.com/home/alice/music/' -o /data/music -e flac,mp3 --delete
+rdm sync 'sftp://alice@files.example.com/home/alice/music/' -o /data/music --ew flac,mp3 --delete
 rdm 'sftp://alice@192.168.1.10:2222/home/alice/file' --allow-private
 ```
 
@@ -54,6 +54,6 @@ Limit: SFTP size/mtime is not a hash. Same-size rewrites go undetected with defa
 
 - Symlinks and special files are skipped, never followed. Any skip blocks `sync --delete`.
 - UTF-8 paths only. Traversal, oversized names, and `.rdm-sftp` components are rejected.
-- `sync --delete` needs explicit `-o`, never runs on `/` or `~`, only touches the `-e` filter, and only after a clean transfer plus a second matching listing.
+- `sync --delete` needs explicit `-o`, never runs on `/` or `~`, respects `--ew`, `--eb`, and `--no-folders`, and only after a clean transfer plus a second matching listing.
 - Bounded scans (100k files, depth 64, 10-min budget), 15s SSH timeouts. Over budget is an error, not an empty dir.
 

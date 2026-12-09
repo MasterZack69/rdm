@@ -113,6 +113,15 @@ pub async fn discover_files(
     if crate::sftp::is_sftp_url(url) {
         return crate::sftp::discover_files(url, wrap_in_folder, allow_private).await;
     }
+    discover_http_files(url, wrap_in_folder, allow_private, false).await
+}
+
+pub(crate) async fn discover_http_files(
+    url: &str,
+    wrap_in_folder: bool,
+    allow_private: bool,
+    no_folders: bool,
+) -> Result<Option<Vec<DiscoveredFile>>> {
     let base_url = parse_and_validate_url(url, allow_private).context("Invalid base URL")?;
     let base_url = ensure_trailing_slash(base_url);
     let guard = ScopeGuard::new(allow_private);
@@ -257,6 +266,10 @@ pub async fn discover_files(
                     None => continue,
                 };
 
+                if no_folders && safe.contains('/') {
+                    continue;
+                }
+
                 let final_rel = if wrap_in_folder {
                     format!("{}/{}", folder_name, safe)
                 } else {
@@ -286,6 +299,9 @@ pub async fn discover_files(
                 break;
             }
 
+            if no_folders {
+                continue;
+            }
             for sub in found_dirs {
                 let k = sub.as_str().to_owned();
                 if !visited.contains(&k) && next_seen.insert(k) {
@@ -305,4 +321,38 @@ pub async fn discover_files(
 
     files.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
     Ok(Some(files))
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::{Router, response::Html, routing::get};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    #[tokio::test]
+    async fn shallow_scan_skips_child_requests_and_direct_links_to_nested_files() {
+        let visited = Arc::new(AtomicBool::new(false));
+        let child = visited.clone();
+        let router = Router::new()
+            .route("/", get(|| async {
+                Html(r#"<a href="top.zip">top</a><a href="sub/">sub</a><a href="sub/file.zip">nested</a>"#)
+            }))
+            .route("/sub/", get(move || async move {
+                child.store(true, Ordering::SeqCst);
+                Html("")
+            }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let files = super::discover_http_files(&url, false, true, true)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].relative_path, "top.zip");
+        assert!(!visited.load(Ordering::SeqCst));
+        server.abort();
+    }
 }

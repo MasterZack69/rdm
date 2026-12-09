@@ -23,8 +23,6 @@ use std::path::{Path, PathBuf};
 
 use crate::safe_file::{self, EntryKind};
 
-use super::paths::file_has_ext;
-
 /// A relative path as the listing comparisons want it: `/`-separated, lossily
 /// decoded. Entry names come from readdir, so they are bytes on Unix.
 fn relative_text(relative: &Path) -> String {
@@ -51,10 +49,10 @@ pub(super) fn collect_listing_orphans(
     root: &Path,
     base: &Path,
     keep: &HashSet<String>,
-    ext_filter: &Option<HashSet<String>>,
+    ext_filter: &super::Filter,
     out: &mut Vec<String>,
 ) {
-    for (relative, kind) in walk(root, base) {
+    for (relative, kind) in walk(root, base, ext_filter.no_folders) {
         if kind != EntryKind::File {
             continue;
         }
@@ -77,11 +75,16 @@ pub(super) fn collect_listing_orphans(
             continue;
         }
 
-        if let Some(exts) = ext_filter.as_ref() {
-            let name = relative.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if !file_has_ext(name, exts) {
-                continue;
-            }
+        let name = relative.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        // A blacklisted download may have resumable state with another suffix.
+        let excluded_partial = ext_filter.blacklist.as_ref().is_some_and(|blocked| {
+            [".part", ".rdm", ".mctemp", ".mctemp.json"]
+                .iter()
+                .filter_map(|suffix| name.strip_suffix(suffix))
+                .any(|owner| super::paths::file_has_ext(owner, blocked))
+        });
+        if excluded_partial || !ext_filter.accepts(name) {
+            continue;
         }
 
         out.push(suffix);
@@ -95,14 +98,14 @@ pub(super) fn collect_orphan_files(
     root: &Path,
     base: &Path,
     remote_decoded: &HashSet<String>,
-    ext_filter: &Option<HashSet<String>>,
+    ext_filter: &super::Filter,
     out: &mut Vec<String>,
 ) {
     let Some(folder) = base.file_name().and_then(|n| n.to_str()) else {
         return;
     };
 
-    for (relative, kind) in walk(root, base) {
+    for (relative, kind) in walk(root, base, ext_filter.no_folders) {
         if kind != EntryKind::File {
             continue;
         }
@@ -115,9 +118,7 @@ pub(super) fn collect_orphan_files(
             continue;
         }
 
-        if let Some(exts) = ext_filter.as_ref()
-            && !file_has_ext(name, exts)
-        {
+        if !ext_filter.accepts(name) {
             continue;
         }
 
@@ -141,7 +142,7 @@ pub(super) fn collect_orphan_files(
 /// Depth- and entry-limited so that a mirror that has grown pathological —
 /// or a directory loop made of hard-linked directories on a filesystem that
 /// allows them — cannot turn a sweep into an unbounded walk.
-fn walk(root: &Path, base: &Path) -> Vec<(PathBuf, EntryKind)> {
+fn walk(root: &Path, base: &Path, no_folders: bool) -> Vec<(PathBuf, EntryKind)> {
     const MAX_DEPTH: usize = 64;
     const MAX_ENTRIES: usize = 200_000;
 
@@ -161,7 +162,7 @@ fn walk(root: &Path, base: &Path) -> Vec<(PathBuf, EntryKind)> {
             let relative = dir.join(&entry.name);
 
             match entry.kind {
-                EntryKind::Dir if depth < MAX_DEPTH => {
+                EntryKind::Dir if !no_folders && depth < MAX_DEPTH => {
                     pending.push((relative.clone(), depth + 1));
                     out.push((relative, EntryKind::Dir));
                 }
@@ -181,7 +182,7 @@ fn walk(root: &Path, base: &Path) -> Vec<(PathBuf, EntryKind)> {
 /// anchored resolution as everything else, so a link to a directory outside
 /// the root is neither descended into nor removed.
 pub(super) fn remove_empty_dirs(root: &Path, base: &Path) {
-    let mut dirs: Vec<PathBuf> = walk(root, base)
+    let mut dirs: Vec<PathBuf> = walk(root, base, false)
         .into_iter()
         .filter(|(_, kind)| *kind == EntryKind::Dir)
         .map(|(relative, _)| relative)
@@ -223,7 +224,7 @@ mod tests {
 
         let keep = keep_set(&["keep.jpg", "sub/nested.jpg"]);
         let mut out = Vec::new();
-        collect_listing_orphans(base, Path::new(""), &keep, &None, &mut out);
+        collect_listing_orphans(base, Path::new(""), &keep, &Default::default(), &mut out);
         out.sort();
 
         assert_eq!(out, vec!["gone.jpg", "sub/also-gone.jpg"]);
@@ -246,7 +247,7 @@ mod tests {
 
         let keep = keep_set(&["movie.mkv"]);
         let mut out = Vec::new();
-        collect_listing_orphans(base, Path::new(""), &keep, &None, &mut out);
+        collect_listing_orphans(base, Path::new(""), &keep, &Default::default(), &mut out);
 
         // Only the leftover with no kept file behind it is an orphan.
         assert_eq!(out, vec!["stray.mkv.part"]);
@@ -262,10 +263,41 @@ mod tests {
 
         let exts: HashSet<String> = keep_set(&["jpg"]);
         let mut out = Vec::new();
-        collect_listing_orphans(base, Path::new(""), &HashSet::new(), &Some(exts), &mut out);
+        collect_listing_orphans(
+            base,
+            Path::new(""),
+            &HashSet::new(),
+            &super::super::Filter {
+                whitelist: Some(exts),
+                ..Default::default()
+            },
+            &mut out,
+        );
 
         // notes.txt was never in scope for this sync, so it is not an orphan.
         assert_eq!(out, vec!["gone.jpg"]);
+    }
+
+    #[test]
+    fn shallow_orphan_sweep_respects_blacklist_and_leaves_subfolders_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["gone.jpg", "keep.TXT", "keep.TXT.part", "nested/keep.jpg"] {
+            touch(&dir.path().join(name));
+        }
+        let filter = crate::sync::Filter {
+            whitelist: Some(keep_set(&["jpg", "txt", "part"])),
+            blacklist: Some(keep_set(&["txt"])),
+            no_folders: true,
+        };
+        let mut out = Vec::new();
+        collect_listing_orphans(
+            dir.path(),
+            Path::new(""),
+            &HashSet::new(),
+            &filter,
+            &mut out,
+        );
+        assert_eq!(out, ["gone.jpg"]);
     }
 
     /// The hazard the undecryptable guard in `run_mega` exists for: a file
@@ -283,7 +315,7 @@ mod tests {
         // Only the readable node made it into the listing.
         let keep = keep_set(&["readable.jpg"]);
         let mut out = Vec::new();
-        collect_listing_orphans(base, Path::new(""), &keep, &None, &mut out);
+        collect_listing_orphans(base, Path::new(""), &keep, &Default::default(), &mut out);
 
         assert_eq!(
             out,
@@ -310,7 +342,7 @@ mod tests {
 
         let keep = keep_set(&["keep.jpg"]);
         let mut out = Vec::new();
-        collect_listing_orphans(base, Path::new(""), &keep, &None, &mut out);
+        collect_listing_orphans(base, Path::new(""), &keep, &Default::default(), &mut out);
 
         assert!(
             out.is_empty(),
@@ -333,7 +365,13 @@ mod tests {
 
         let remote = keep_set(&["mirror/keep.jpg"]);
         let mut out = Vec::new();
-        collect_orphan_files(dir.path(), Path::new("mirror"), &remote, &None, &mut out);
+        collect_orphan_files(
+            dir.path(),
+            Path::new("mirror"),
+            &remote,
+            &Default::default(),
+            &mut out,
+        );
 
         assert!(
             out.is_empty(),
@@ -356,7 +394,13 @@ mod tests {
         std::os::unix::fs::symlink(&target, base.join("linked.jpg")).unwrap();
 
         let mut out = Vec::new();
-        collect_listing_orphans(base, Path::new(""), &HashSet::new(), &None, &mut out);
+        collect_listing_orphans(
+            base,
+            Path::new(""),
+            &HashSet::new(),
+            &Default::default(),
+            &mut out,
+        );
 
         assert!(out.is_empty(), "got {:?}", out);
     }

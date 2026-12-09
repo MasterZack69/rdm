@@ -15,18 +15,20 @@ pub(super) struct Orphan {
     metadata: Metadata,
 }
 
-pub(super) fn matches_extension(path: &str, extensions: &Option<HashSet<String>>) -> bool {
-    match extensions {
-        None => true,
-        Some(extensions) => Path::new(path).extension().and_then(|value| value.to_str())
-            .is_some_and(|extension| extensions.contains(&extension.to_ascii_lowercase())),
-    }
+pub(super) fn matches_extension(path: &str, extensions: &super::Filter) -> bool {
+    let ext = Path::new(path)
+        .extension()
+        .and_then(|v| v.to_str())
+        .map(str::to_ascii_lowercase);
+    let matches = |set: &HashSet<String>| ext.as_ref().is_some_and(|value| set.contains(value));
+    extensions.whitelist.as_ref().is_none_or(matches)
+        && !extensions.blacklist.as_ref().is_some_and(matches)
 }
 
 pub(super) fn collect(
     root: &Path,
     keep: &HashSet<&str>,
-    extensions: &Option<HashSet<String>>,
+    extensions: &super::Filter,
     cancel: &CancellationToken,
 ) -> Result<Vec<Orphan>> {
     let mut pending = vec![(PathBuf::new(), 0_usize)];
@@ -49,10 +51,10 @@ pub(super) fn collect(
             if entry.name == STATE_DIR { continue; }
             let path = relative.join(&entry.name);
             match entry.kind {
-                EntryKind::Dir => pending.push((path, depth + 1)),
+                EntryKind::Dir if !extensions.no_folders => pending.push((path, depth + 1)),
                 // Never followed or removed: links and special files are the
                 // user's, not this sweep's.
-                EntryKind::Other => {}
+                EntryKind::Dir | EntryKind::Other => {}
                 EntryKind::File => {
                     if !keep.contains(path_text(&path)?)
                         && matches_extension(path_text(&path)?, extensions)
@@ -88,7 +90,10 @@ mod tests {
 
     #[test]
     fn extension_filter_is_case_insensitive() {
-        let extensions = Some(HashSet::from([String::from("flac")]));
+        let extensions = crate::sync::Filter {
+            whitelist: Some(HashSet::from([String::from("flac")])),
+            ..Default::default()
+        };
         assert!(matches_extension("disc/track.FLAC", &extensions));
         assert!(!matches_extension("notes.txt", &extensions));
         assert!(!matches_extension("README", &extensions));
@@ -105,7 +110,10 @@ mod tests {
         std::fs::write(root.path().join(STATE_DIR).join("saved.part"), b"partial").unwrap();
         std::os::unix::fs::symlink(outside.path(), root.path().join("linked")).unwrap();
         let keep = HashSet::from(["keep.flac"]);
-        let extensions = Some(HashSet::from([String::from("flac")]));
+        let extensions = crate::sync::Filter {
+            whitelist: Some(HashSet::from([String::from("flac")])),
+            ..Default::default()
+        };
         let orphans = collect(root.path(), &keep, &extensions, &CancellationToken::new()).unwrap();
         assert_eq!(orphans.len(), 1);
         assert_eq!(orphans[0].relative, Path::new("gone.flac"));

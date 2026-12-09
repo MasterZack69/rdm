@@ -22,7 +22,7 @@ pub enum Command {
 
     /// Mirror a remote directory listing into a local directory
     #[command(
-        after_help = "-o sets the destination directory for a sync, not a filename.\n\nDefaults for -c/-p and the download directory come from config.toml.\nRun `rdm config` to see the values currently in effect.\n\n-e accepts a comma separated list or repeated flags, with or without\nleading dots: `-e flac,mkv` and `-e .flac -e .MKV` are equivalent.\n\nA MEGA or OneDrive folder share is mirrored through that hoster's own path\nrather than the queue, so -p does not apply to it. On a OneDrive share -c\nsets how many files download at once."
+        after_help = "-o sets the destination directory for a sync, not a filename.\n\nDefaults for -c/-p and the download directory come from config.toml.\nRun `rdm config` to see the values currently in effect.\n\n--ew and --eb accept a comma separated list or repeated flags, with or without\nleading dots: `--ew flac,mkv` and `--ew .flac --ew .MKV` are equivalent.\n\nA MEGA or OneDrive folder share is mirrored through that hoster's own path\nrather than the queue, so -p does not apply to it. On a OneDrive share -c\nsets how many files download at once."
     )]
     Sync {
         #[arg(value_name = "URL", value_parser = parse_url)]
@@ -40,8 +40,26 @@ pub enum Command {
         delete: bool,
 
         /// Only sync these extensions, comma separated (e.g. flac,mkv)
-        #[arg(short, long, value_name = "EXT", value_delimiter = ',')]
-        ext: Vec<String>,
+        #[arg(
+            long,
+            visible_alias = "ext-whitelist",
+            value_name = "EXT",
+            value_delimiter = ','
+        )]
+        ew: Vec<String>,
+
+        /// Skip files with these extensions (repeatable or comma separated)
+        #[arg(
+            long,
+            visible_alias = "ext-blacklist",
+            value_name = "EXT",
+            value_delimiter = ','
+        )]
+        eb: Vec<String>,
+
+        /// Sync only files directly in the listed directory
+        #[arg(long, visible_alias = "nf")]
+        no_folders: bool,
     },
 
     /// Manage the download queue
