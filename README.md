@@ -161,7 +161,27 @@ All optional, there are other hoster specific env variables which can find in th
 # Release
 Zack encourages you to build from source. As some random internet person once said, "Always build from source"
 
-NixOS users get a flake for easy installation :)
+## Nix / Flake
+
+```nix
+inputs.rdm.url = "github:MasterZack69/rdm";
+
+# environment.systemPackages or home.packages
+inputs.rdm.packages.${pkgs.stdenv.hostPlatform.system}.default
+```
+
+Binary cache (leave `inputs.nixpkgs.follows` unset for cache hits):
+
+```nix
+nix.settings = {
+  extra-substituters = [ "https://masterzack69.cachix.org" ];
+  extra-trusted-public-keys = [
+    "masterzack69.cachix.org-1:bY93ObKV50q1i4YAv3ZevSFIa5+t5qjnX8k4KpJMCac="
+  ];
+};
+```
+
+Or run directly with `nix run github:MasterZack69/rdm`.
 
 # Build From Source
 Make sure you have libressl, zlib, libssh2, pkg-config and cargo installed
