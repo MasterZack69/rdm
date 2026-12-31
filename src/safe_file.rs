@@ -74,12 +74,10 @@
 //!
 //! ## Why the root is registered rather than passed
 //!
-//! The download writers are handed a single absolute `output_path` and nothing
-//! else, by the queue. Threading a root argument down to them would mean
-//! storing it in `queue.json` as well, so that a resumed queue item still knew
-//! it — a persisted schema change, and four changed signatures, to express
-//! what is really one process-wide trust boundary that never varies within a
-//! run.
+//! The download writers are handed a single absolute `output_path`. Most
+//! downloads share the configured root. An HTTP listing with an explicit
+//! destination carries its own root through the queue, scoped to that item's
+//! transfer and its range and resume workers.
 //!
 //! So [`download_root`] is resolved once, and the pathname-taking entry points
 //! consult it: a path beneath the root is resolved against the root
@@ -87,7 +85,7 @@
 //! effect is that protection is the default for every present and future call
 //! site, rather than something each one has to remember to opt into.
 //!
-//! The root descriptor itself is also opened once and kept (`PINNED_ROOT`).
+//! The root descriptor itself is also opened once and kept by `DownloadRoot`.
 //! A trust boundary that is re-resolved from a pathname on every operation is
 //! one that can be moved between operations, and `RESOLVE_BENEATH` needs
 //! something stable to be beneath.
@@ -193,7 +191,7 @@ use std::ffi::OsString;
 use std::fs::{File, Metadata};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 #[cfg(unix)]
 use std::ffi::{CString, OsStr};
@@ -211,7 +209,41 @@ pub const PRIVATE_FILE_MODE: u32 = 0o600;
 /// The process umask applies on top, as with `mkdir`.
 const DEFAULT_DIR_MODE: u32 = 0o755;
 
-static DOWNLOAD_ROOT: OnceLock<Option<PathBuf>> = OnceLock::new();
+struct DownloadRoot {
+    path: PathBuf,
+    #[cfg(unix)]
+    pin: std::sync::Mutex<Option<(PathBuf, Arc<OwnedFd>)>>,
+}
+
+impl DownloadRoot {
+    fn new(path: PathBuf) -> Arc<Self> {
+        Arc::new(Self {
+            path,
+            #[cfg(unix)]
+            pin: std::sync::Mutex::new(None),
+        })
+    }
+}
+
+static DOWNLOAD_ROOT: OnceLock<Option<Arc<DownloadRoot>>> = OnceLock::new();
+
+tokio::task_local! {
+    static ITEM_ROOT: Option<Arc<DownloadRoot>>;
+}
+
+/// An explicit listing destination must never redirect other queue items.
+pub(crate) fn with_download_root<F: Future>(
+    path: PathBuf,
+    work: F,
+) -> impl Future<Output = F::Output> {
+    ITEM_ROOT.scope(Some(DownloadRoot::new(path)), work)
+}
+
+/// Tokio does not propagate task locals to spawned workers. Capture the
+/// parent's pinned root before spawning any worker that opens download files.
+pub(crate) fn inherit_download_root<F: Future>(work: F) -> impl Future<Output = F::Output> {
+    ITEM_ROOT.scope(download_root(), work)
+}
 
 /// Pins the trusted download root explicitly.
 ///
@@ -220,7 +252,7 @@ static DOWNLOAD_ROOT: OnceLock<Option<PathBuf>> = OnceLock::new();
 /// would rather set it than have it re-read. Only the first call takes effect,
 /// because a trust boundary that can be moved mid-run is not one.
 pub fn set_download_root(root: Option<PathBuf>) {
-    let _ = DOWNLOAD_ROOT.set(root);
+    let _ = DOWNLOAD_ROOT.set(root.map(DownloadRoot::new));
 }
 
 /// The directory beneath which paths are treated as untrusted in shape.
@@ -230,7 +262,10 @@ pub fn set_download_root(root: Option<PathBuf>) {
 /// none exists. Deciding where the trust boundary is must not have side
 /// effects, and certainly must not be the thing that creates a file. The value
 /// is the same; only the write is skipped.
-fn download_root() -> Option<&'static Path> {
+fn download_root() -> Option<Arc<DownloadRoot>> {
+    if let Ok(root) = ITEM_ROOT.try_with(Clone::clone) {
+        return root;
+    }
     DOWNLOAD_ROOT
         .get_or_init(|| {
             let configured = std::fs::read_to_string(crate::config::config_path())
@@ -242,9 +277,9 @@ fn download_root() -> Option<&'static Path> {
                 configured.unwrap_or_else(|| crate::config::Config::default().download_dir),
             );
 
-            (!dir.as_os_str().is_empty()).then_some(dir)
+            (!dir.as_os_str().is_empty()).then(|| DownloadRoot::new(dir))
         })
-        .as_deref()
+        .clone()
 }
 
 /// The part of `path` that lies inside `root`, if it does.
@@ -708,9 +743,9 @@ fn random_bytes() -> [u8; 16] {
 /// that [`create_temp_in`] can still recognise `AlreadyExists` and retry.
 fn open_anywhere(path: &Path, existing: Existing, access: Access, mode: u32) -> io::Result<File> {
     if let Some(root) = download_root()
-        && let Some(relative) = split_beneath(root, path)
+        && let Some(relative) = split_beneath(&root.path, path)
     {
-        return open_beneath_impl(root, relative, existing, access, mode);
+        return open_beneath_impl(&root.path, relative, existing, access, mode);
     }
 
     open_impl(path, existing, access, mode)
@@ -805,13 +840,11 @@ fn join_components(components: &[&OsStr]) -> io::Result<CString> {
 /// the SFTP destination, a test's temporary directory — belongs to that
 /// caller and is opened per operation, which is no weaker than it was.
 #[cfg(unix)]
-static PINNED_ROOT: std::sync::Mutex<Option<(PathBuf, std::sync::Arc<OwnedFd>)>> =
-    std::sync::Mutex::new(None);
-
-#[cfg(unix)]
 fn root_dir(root: &Path) -> io::Result<std::sync::Arc<OwnedFd>> {
-    if download_root() == Some(root) {
-        return pinned_dir(&PINNED_ROOT, root);
+    if let Some(active) = download_root()
+        && active.path == root
+    {
+        return pinned_dir(&active.pin, root);
     }
 
     Ok(std::sync::Arc::new(OwnedFd::open_dir(root)?))
@@ -1434,15 +1467,9 @@ struct StagedEntry {
 #[cfg(unix)]
 fn resolve_entry(path: &Path) -> io::Result<StagedEntry> {
     if let Some(root) = download_root()
-        && let Some(relative) = split_beneath(root, path)
+        && let Some(relative) = split_beneath(&root.path, path)
     {
-        let (dirs, name) = split_untrusted(relative)?;
-        let root_fd = root_dir(root)?;
-
-        return Ok(StagedEntry {
-            dir: resolve_dir(&root_fd, &dirs)?,
-            name: name.to_os_string(),
-        });
+        return resolve_entry_beneath(&root.path, relative);
     }
 
     let (parent, name) = split_parent(path)?;
@@ -3161,6 +3188,37 @@ mod tests {
     }
 
     // ---------- Containment ----------
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_listing_worker_inherits_the_pinned_destination() {
+        let parent = tmpdir();
+        let root = parent.path().join("archive");
+        let moved = parent.path().join("moved");
+        std::fs::create_dir(&root).unwrap();
+
+        with_download_root(root.clone(), async {
+            create_dirs_beneath(&root, Path::new("album")).unwrap();
+            std::fs::rename(&root, &moved).unwrap();
+            std::fs::create_dir_all(root.join("album")).unwrap();
+            let path = root.join("album/track.part");
+            tokio::spawn(inherit_download_root(async move {
+                open_guarded(
+                    &path,
+                    Existing::Reject,
+                    Access::ReadWrite,
+                    DEFAULT_FILE_MODE,
+                )
+                .unwrap();
+            }))
+            .await
+            .unwrap();
+        })
+        .await;
+
+        assert!(moved.join("album/track.part").is_file());
+        assert!(!root.join("album/track.part").exists());
+    }
 
     /// The finding behind the fallback walk: a directory descriptor is a handle
     /// on an inode, not on a place in the tree, so a directory moved out of the

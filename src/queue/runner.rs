@@ -164,9 +164,9 @@ pub async fn start(cfg: &Config, cancel: CancellationToken, parallel: usize) -> 
             let item_id = next.id;
             let name = next.display_name();
 
-            // MEGA creates its own parent directories once it knows the real
-            // filename; for engine downloads the path is known up front.
-            if !next.is_mega() {
+            // MEGA learns the name later. Explicit listing destinations
+            // need a descriptor walk under their own root in run_item.
+            if !next.is_mega() && next.listing_root.is_none() {
                 let output = next.resolve_output(&cfg);
                 if let Some(parent) = std::path::Path::new(&output).parent()
                     && !parent.exists()

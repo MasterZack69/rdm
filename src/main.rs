@@ -45,70 +45,7 @@ fn main() -> Result<()> {
             quick_download(&cfg, url, &args.opts, args.parallel)
         }
 
-        Some(Command::Download { url, opts }) => {
-            if rdm::sftp::is_sftp_url(&url) {
-                return run_async(|cancel| {
-                    rdm::sftp::run(
-                        &cfg,
-                        &url,
-                        &opts,
-                        None,
-                        rdm::sftp::CommandMode::Download,
-                        cancel,
-                    )
-                });
-            }
-            // Before `normalize_download_url`: a MEGA link's `#key` fragment is
-            // load-bearing and must reach the parser untouched.
-            if mega::is_mega_url(&url) {
-                return mega_route(&cfg, &url, &opts);
-            }
-
-            // And for Dropbox, for a different reason: the link is fetchable,
-            // it just serves an HTML preview page until `dl=1` asks for the
-            // file. The share key lives in the query string, so it needs
-            // rewriting rather than normalising as a path.
-            if dropbox::is_dropbox_url(&url) {
-                return dropbox_download(&cfg, &url, &opts);
-            }
-
-            // And OneDrive, for the same reason as MEGA: a share
-            // link has no extension and no trailing slash, so the directory
-            // heuristic would call it a listing, and the generic engine would
-            // save an HTML preview page under a plausible filename. Only the
-            // API knows what is behind it.
-            if onedrive::is_onedrive_url(&url) {
-                return onedrive_download(&cfg, &url, &opts);
-            }
-
-            // And Google Drive, for the same reason: every shape of
-            // Drive link is a viewer page or an API handle rather than the
-            // bytes, so normalising it as a path would only rename the page it
-            // gets saved under. Only resolution knows what is behind it.
-            if gdrive::is_gdrive_url(&url) {
-                return gdrive_download(&cfg, &url, &opts);
-            }
-
-            if pixeldrain::is_pixeldrain_url(&url) {
-                return pixeldrain_download(&cfg, &url, &opts);
-            }
-
-            let url = engine::normalize_download_url(&url);
-            let connections = opts.connections.unwrap_or(cfg.connections);
-            let output_path = resolve_output(opts.output.clone(), &url, &cfg);
-
-            run_async(|cancel| async move {
-                engine::run_download(
-                    url,
-                    Some(output_path),
-                    connections,
-                    opts.allow_private,
-                    cancel,
-                    opts.quiet,
-                )
-                .await
-            })
-        }
+        Some(Command::Download { url, opts }) => quick_download(&cfg, &url, &opts, None),
 
         Some(Command::Sync {
             url,
@@ -261,7 +198,7 @@ fn quick_download(
 
     let url = engine::normalize_download_url(url);
     let connections = opts.connections.unwrap_or(cfg.connections);
-    let scan_for_listing = opts.output.is_none() && looks_like_directory(&url);
+    let scan_for_listing = should_scan_listing(&url, opts.output.as_deref());
 
     run_async(|cancel| async move {
         if scan_for_listing {
@@ -273,15 +210,12 @@ fn quick_download(
                 print_discovered(&files);
 
                 queue::Queue::locked(|q| {
-                    for file in &files {
-                        q.add_with_scope(
-                            file.url.clone(),
-                            Some(file.relative_path.clone()),
-                            Some(connections),
-                            opts.allow_private,
-                        );
-                    }
-                    Ok(())
+                    q.add_listing(
+                        &files,
+                        opts.output.as_deref(),
+                        Some(connections),
+                        opts.allow_private,
+                    )
                 })?;
 
                 let parallel = parallel.unwrap_or(cfg.queue_parallel);
@@ -721,29 +655,29 @@ fn queue_add(cfg: &config::Config, url: &str, opts: &DownloadOpts) -> Result<()>
         engine::normalize_download_url(url)
     };
 
-    let discovered =
-        if !is_mega && !is_pixeldrain && dropbox_link.is_none() && looks_like_directory(&url) {
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()?
-                .block_on(scrape::discover_files(&url, true, opts.allow_private))
-                .unwrap_or(None)
-        } else {
-            None
-        };
+    let discovered = if !is_mega
+        && !is_pixeldrain
+        && dropbox_link.is_none()
+        && should_scan_listing(&url, opts.output.as_deref())
+    {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(scrape::discover_files(&url, true, opts.allow_private))
+            .unwrap_or(None)
+    } else {
+        None
+    };
 
     match discovered {
         Some(files) if !files.is_empty() => {
             queue::Queue::locked(|q| {
-                for file in &files {
-                    q.add_with_scope(
-                        file.url.clone(),
-                        Some(file.relative_path.clone()),
-                        opts.connections,
-                        opts.allow_private,
-                    );
-                }
-                Ok(())
+                q.add_listing(
+                    &files,
+                    opts.output.as_deref(),
+                    opts.connections,
+                    opts.allow_private,
+                )
             })?;
 
             print_discovered(&files);
@@ -1149,7 +1083,7 @@ fn resolve_output_named(output: Option<String>, filename: &str, cfg: &config::Co
     match output {
         Some(o) => {
             let path = Path::new(&o);
-            if o.ends_with('/') || o.ends_with("\\\\") || path.is_dir() {
+            if is_output_directory(&o) {
                 let dir = o.trim_end_matches('/').trim_end_matches("\\\\");
                 format!("{}/{}", dir, filename)
             } else if path.is_absolute() {
@@ -1168,6 +1102,16 @@ fn resolve_relative_to_config(output: &str, cfg: &config::Config) -> String {
     } else {
         cfg.resolve_output_path(output)
     }
+}
+
+fn is_output_directory(o: &str) -> bool {
+    o.ends_with('/') || o.ends_with("\\\\") || Path::new(o).is_dir()
+}
+
+/// A concrete filename requests the response itself. An output directory
+/// only chooses where the files go, so discovery still runs.
+fn should_scan_listing(url: &str, output: Option<&str>) -> bool {
+    looks_like_directory(url) && output.is_none_or(is_output_directory)
 }
 
 /// Heuristic: does this URL point at a directory listing rather than a file?

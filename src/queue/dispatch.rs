@@ -1,12 +1,14 @@
 //! Per-item dispatch: picking a downloader, and flattening what it returns.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
+use std::path::Path;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::Config;
 use crate::engine::{self, DownloadRequest, ExistingPolicy, Outcome};
 use crate::mega;
+use crate::safe_file;
 use crate::ui;
 
 use super::item::Item;
@@ -75,6 +77,20 @@ pub(super) async fn run_item(
     // Protocol takes precedence over HTTP hoster-name heuristics.
     if crate::sftp::is_sftp_url(&item.url) {
         return run_engine_item(cfg, item, cancel, sink).await;
+    }
+
+    if let Some(root) = &item.listing_root {
+        return safe_file::with_download_root(root.clone(), async {
+            let relative = item.output.as_deref().context("Missing listing path")?;
+            crate::safe_path::resolve_under(root, relative)?;
+            std::fs::create_dir_all(root).context("Cannot create listing destination")?;
+            safe_file::create_dirs_beneath(
+                root,
+                Path::new(relative).parent().unwrap_or(Path::new("")),
+            )?;
+            run_engine_item(cfg, item, cancel, sink).await
+        })
+        .await;
     }
 
     if item.is_mega() {

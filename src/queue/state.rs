@@ -78,12 +78,46 @@ impl Queue {
         connections: Option<usize>,
         allow_private: bool,
     ) -> u64 {
+        self.enqueue(url, output, connections, allow_private, None)
+    }
+
+    /// Resolve a relative user destination now. A later `queue start` may
+    /// run in a different working directory, alongside unrelated downloads.
+    pub fn add_listing(
+        &mut self,
+        files: &[crate::scrape::DiscoveredFile],
+        directory: Option<&str>,
+        connections: Option<usize>,
+        allow_private: bool,
+    ) -> Result<()> {
+        let root = directory.map(std::path::absolute).transpose()?;
+        for file in files {
+            self.enqueue(
+                file.url.clone(),
+                Some(file.relative_path.clone()),
+                connections,
+                allow_private,
+                root.clone(),
+            );
+        }
+        Ok(())
+    }
+
+    fn enqueue(
+        &mut self,
+        url: String,
+        output: Option<String>,
+        connections: Option<usize>,
+        allow_private: bool,
+        listing_root: Option<std::path::PathBuf>,
+    ) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
         self.items.push(Item {
             id,
             url,
             output,
+            listing_root,
             connections,
             status: Status::Pending,
             size: None,

@@ -7,7 +7,7 @@ use super::parse::{parse_parallel, parse_retry_target, parse_url};
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Download a single URL
+    /// Download a file or directory listing
     #[command(
         visible_alias = "d",
         after_help = "Defaults for -c and the download directory come from config.toml."

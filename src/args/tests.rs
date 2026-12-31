@@ -68,8 +68,9 @@ fn help_footers_only_mention_present_flags() {
     let start = render_help(&["rdm", "queue", "start"]);
     assert!(start.contains("-p, --parallel"));
 
-    // Nothing runs concurrently for these, so -p must stay away.
+    // The download subcommand uses configured listing parallelism.
     let download = render_help(&["rdm", "download"]);
+    assert!(download.contains("Download a file or directory listing"));
     assert!(!download.contains("--parallel"));
     assert!(!download.contains("--delete"));
     assert!(!download.contains("--ew"));

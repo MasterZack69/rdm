@@ -14,7 +14,7 @@ Usage: rdm [OPTIONS] [URL]
        rdm <COMMAND>
 
 Commands:
-  download  Download a single URL [aliases: d]
+  download  Download a file or directory listing [aliases: d]
   sync      Mirror a remote directory listing into a local directory
   queue     Manage the download queue [aliases: q]
   config    Show the effective configuration
@@ -78,7 +78,9 @@ rdm queue clear [pending|done]            Clear queue (all by default)   [c]
 
 `-p` on `queue start` defaults to `queue_parallel` from the config.
 
-Directory-looking URLs are scraped: `rdm <URL>` on a listing enqueues everything it finds and starts downloading, and `rdm queue add <URL>` enqueues without starting.
+`rdm <URL>` and `rdm download <URL>` expand HTTP directory listings into the queue and start downloading. `rdm queue add <URL>` enqueues the files without starting.
+
+For a listing, point `-o` at an existing directory or end it with `/` to create a new one. For example, `rdm https://example.org/releases/v1.2/ -o ~/archive/` saves the files under `~/archive/v1.2/` and preserves subdirectories. The queue remembers that destination across restarts. To save the listing page itself, give `-o` a filename such as `index.html`.
 
 # Hoster Section
 

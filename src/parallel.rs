@@ -292,7 +292,7 @@ where
 
                 let pressure = Arc::clone(&pressure);
 
-                join_set.spawn(async move {
+                join_set.spawn(safe_file::inherit_download_root(async move {
                     download_chunk_with_retry(
                         &client,
                         &url,
@@ -304,7 +304,7 @@ where
                         &pressure,
                     )
                     .await
-                });
+                }));
             }
 
             // Paused with nothing spawned yet: go back and wait it out.
@@ -547,7 +547,7 @@ fn spawn_autosave(
     counters: Vec<(u32, Arc<AtomicU64>)>,
     stop: CancellationToken,
 ) -> JoinHandle<()> {
-    tokio::spawn(async move {
+    tokio::spawn(safe_file::inherit_download_root(async move {
         loop {
             tokio::select! {
                 biased;
@@ -556,7 +556,7 @@ fn spawn_autosave(
             }
             save_progress(&meta_path, &shared_meta, &counters).await;
         }
-    })
+    }))
 }
 
 #[allow(clippy::too_many_arguments)]

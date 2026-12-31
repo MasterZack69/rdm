@@ -30,6 +30,10 @@ pub struct Item {
     /// downstream may decode it again: that is what let a double-encoded
     /// listing entry turn into an absolute path. See [`Self::resolve_output`].
     pub output: Option<String>,
+    /// Explicit HTTP listing destination. Keep the user-chosen root separate
+    /// from the untrusted relative output, including after a queue restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listing_root: Option<std::path::PathBuf>,
     pub connections: Option<usize>,
     pub status: Status,
     /// Bytes written once the item finished. `serde(default)` keeps queue.json
@@ -167,8 +171,12 @@ impl Item {
             return cfg.resolve_output_path(&name);
         };
 
+        let root = self
+            .listing_root
+            .as_deref()
+            .unwrap_or(Path::new(&cfg.download_dir));
         if is_plain_relative(output)
-            && let Ok(path) = safe_path::resolve_under(Path::new(&cfg.download_dir), output)
+            && let Ok(path) = safe_path::resolve_under(root, output)
         {
             return path.to_string_lossy().into_owned();
         }

@@ -22,10 +22,10 @@
 //! `-o/--output`, `-c/--connections`, `--allow-private` (short form: `--ap`)
 //! and `-q/--quiet` are shared by every download path via [`DownloadOpts`].
 //!
-//! `-p/--parallel` is scoped to the three places where more than one file can
-//! be in flight: `sync`, `queue start`, and the root `rdm <URL>` form when the
-//! URL turns out to be a directory listing. It is deliberately *not* part of
-//! [`DownloadOpts`], which would wrongly add it to `download` and `queue add`.
+//! `-p/--parallel` is scoped to `sync`, `queue start`, and the root `rdm <URL>`
+//! form when the URL turns out to be a directory listing. The `download`
+//! subcommand uses configured parallelism for listings, so the flag stays
+//! out of [`DownloadOpts`].
 //!
 //! `-d/--delete` and `--ew` belong to `sync` alone.
 //!
